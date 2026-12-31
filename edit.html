@@ -7,6 +7,7 @@
     <!-- Firebase SDKs (Realtime Database) -->
     <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: #f0f4f9; min-height: 100vh; padding: 20px 16px; }
@@ -326,10 +327,22 @@
         .theme-maple-ginkgo .sub-item-header { background: #f5e8d0; }
         .theme-maple-ginkgo hr { border-color: #e4d0aa; }
         .theme-maple-ginkgo .status-bar { background: #f0ddb8; border-left-color: #b48a3a; color: #6a4a1a; }
+        .login-screen { max-width: 440px; margin: 12vh auto 0; background: rgba(255,255,255,0.98); border-radius: 20px; box-shadow: 0 25px 45px -12px rgba(0,0,0,0.15); padding: 36px 32px; text-align: center; border: 1px solid rgba(255,255,255,0.7); }
+        .login-screen h1 { font-size: 1.5rem; margin-bottom: 12px; }
+        .login-screen p { color: #5a6b82; font-size: 0.9rem; line-height: 1.7; margin-bottom: 20px; }
+        .login-screen button { width: 100%; padding: 12px 20px; font-size: 1rem; }
+        .login-error { color: #b91c1c; font-size: 0.88rem; line-height: 1.6; margin-top: 16px; white-space: pre-wrap; }
+        #authUser { font-size: 0.8rem; color: #5a6b82; white-space: nowrap; }
     </style>
 </head>
 <body>
-<div class="app-container" id="appContainer">
+<div class="login-screen" id="loginScreen">
+    <h1>📅 行程管理</h1>
+    <p>此編輯程式僅限管理者使用，請用 Google 帳號登入。</p>
+    <button id="loginBtn">🔐 使用 Google 登入</button>
+    <div class="login-error" id="loginError"></div>
+</div>
+<div class="app-container" id="appContainer" style="display:none;">
     <div id="firebaseStatus" class="status-bar"></div>
     <div class="panel">
         <div class="panel-header"><h1>📅 行程管理 · 光箱編輯子項目清晰顯示</h1><button id="aboutBtn" class="outline">ℹ️ 關於</button></div>
@@ -343,6 +356,8 @@
             <button id="batchExportBtn" class="outline small">📤 批次匯出</button>
             <span id="saveStatus"></span>
             <button id="saveCurrentProjectBtn" class="outline small">💾 儲存專案</button>
+            <span id="authUser"></span>
+            <button id="logoutBtn" class="outline small">登出</button>
         </div>
         <div class="layout">
             <aside class="sidebar">
@@ -364,6 +379,53 @@
     firebase.initializeApp(firebaseConfig);
     const db = firebase.database();
     const projectsRef = db.ref('projects');
+    const auth = firebase.auth();
+    const ALLOWED_EMAILS = ['album.hsu@gmail.com', 'jumper.hsu@gmail.com'];
+    let currentUserEmail = null, editorLoadedFor = null;
+    function isPermissionError(e) { return !!e && (e.code === 'PERMISSION_DENIED' || /permission_denied|permission denied/i.test(e.message || '')); }
+    function showLoginScreen(msg = '') {
+        document.getElementById('appContainer').style.display = 'none';
+        document.getElementById('loginScreen').style.display = 'block';
+        document.getElementById('loginError').textContent = msg;
+    }
+    function clearEditorData() {
+        clearTimeout(autoSaveTimer);
+        allProjects = []; currentProject = null; currentEditProjectCode = null;
+        hasUnsaved = false; isSaving = false; lastSavedAt = null; editorLoadedFor = null;
+        const pl = document.getElementById('projectList'); if (pl) pl.innerHTML = '';
+        const ec = document.getElementById('editorContent'); if (ec) ec.innerHTML = '';
+        updateSaveUI();
+    }
+    async function handleAuthUser(user) {
+        if (!user) { currentUserEmail = null; clearEditorData(); showLoginScreen(document.getElementById('loginError').textContent); return; }
+        const email = (user.email || '').toLowerCase();
+        if (!ALLOWED_EMAILS.includes(email)) {
+            currentUserEmail = null; clearEditorData();
+            showLoginScreen(`此帳號無權限：${user.email || '(無 email)'}，已自動登出。請改用管理者帳號登入。`);
+            try { await auth.signOut(); } catch(_) {}
+            return;
+        }
+        currentUserEmail = email;
+        document.getElementById('loginError').textContent = '';
+        document.getElementById('loginScreen').style.display = 'none';
+        document.getElementById('appContainer').style.display = '';
+        document.getElementById('authUser').textContent = '👤 ' + email;
+        if (editorLoadedFor !== email) { editorLoadedFor = email; await refreshAdminUI(); }
+    }
+    async function signInWithGoogle() {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        document.getElementById('loginError').textContent = '';
+        try { await auth.signInWithPopup(provider); }
+        catch(e) {
+            if (['auth/popup-blocked','auth/operation-not-supported-in-this-environment'].includes(e.code)) {
+                try { await auth.signInWithRedirect(provider); return; }
+                catch(e2) { showLoginScreen(`登入失敗：${e2.message}`); return; }
+            }
+            if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request')
+                showLoginScreen(`登入失敗：${e.message}`);
+        }
+    }
     let isDBReady = false;
     let hasUnsaved = false, isSaving = false, autoSaveTimer = null, editVersion = 0, lastSavedAt = null;
     function updateStatus(connected, errorMsg = '') { const div = document.getElementById('firebaseStatus'); if (!div) return; if (connected) div.style.display = 'none'; else { div.style.display = 'block'; div.innerHTML = `⚠️ 離線模式，未同步的修改會保留在本頁，連線後自動儲存 ${errorMsg ? `<br>${escapeHtml(errorMsg)}` : ''}`; } }
@@ -443,7 +505,7 @@
             }));
             await projectsRef.child(project.projectCode).update(payload);
             return true;
-        } catch(e) { showToast(`❌ 儲存失敗：${e.message}`, true); return false; }
+        } catch(e) { showToast(isPermissionError(e) ? '❌ 無權限儲存：目前帳號不在允許清單，或資料庫規則尚未允許此帳號寫入' : `❌ 儲存失敗：${e.message}`, true); return false; }
     }
     
     // Firebase 可能把陣列回傳成物件格式 {0:...,1:...}，空陣列/空物件會消失，讀取時一律正規化
@@ -593,7 +655,7 @@
         if(!isDBReady) return showToast("離線模式，無法刪除（尚未同步）", true);
         const code = currentEditProjectCode;
         try { await projectsRef.child(code).remove(); }
-        catch(e) { return showToast(`❌ 刪除失敗：${e.message}`, true); }
+        catch(e) { return showToast(isPermissionError(e) ? '❌ 無權限刪除：目前帳號不在允許清單，或資料庫規則尚未允許此帳號寫入' : `❌ 刪除失敗：${e.message}`, true); }
         clearTimeout(autoSaveTimer); hasUnsaved = false; updateSaveUI();
         allProjects = allProjects.filter(p=>p.projectCode!==code);
         currentEditProjectCode = null; currentProject = null;
@@ -1063,7 +1125,7 @@
         const ok = await saveCurrentProject({ auto: true });
         if (ok) showToast("新專案建立 - 請在名稱欄位輸入新名稱");
     }
-    function showAboutModal() { const m=document.createElement('div'); m.className='modal'; m.innerHTML=`<div class="modal-content"><h3>✨ 光箱子項目清晰顯示</h3><p>✓ 子項目標題直接顯示「名稱」或「名稱(日期)」<br>✓ 全部收合/展開方便排序<br>✓ 鎖定時仍可瀏覽複製連結<br>✓ 行程區間自動產生每日頁籤<br>🍁 新增楓葉、銀杏、楓葉+銀杏 三種配色<br>版本：2026-12-31 介面優化版（兩欄版面・專案搜尋・固定工具列・密度切換・Ctrl+S/Esc）</p><p style="margin-top:14px; text-align:left; font-size:0.85rem; line-height:1.7;"><strong>優化貢獻：Album（Muse 個人助理）· 2026-12-31</strong><br>✓ 單專案儲存，不再整包覆寫全部專案<br>✓ 未儲存提示與 3 秒自動儲存<br>✓ 離線偵測與重連自動補存<br>✓ Firebase 資料格式正規化<br>✓ 主項目／子項目拖曳排序<br>✓ 複製檢視連結按鈕<br>✓ 兩欄版面與專案搜尋<br>✓ 已歸檔專案預設收合</p><button id="closeAboutBtn">關閉</button></div>`; document.body.appendChild(m); document.getElementById('closeAboutBtn').onclick=()=>m.remove(); }
+    function showAboutModal() { const m=document.createElement('div'); m.className='modal'; m.innerHTML=`<div class="modal-content"><h3>✨ 光箱子項目清晰顯示</h3><p>✓ 子項目標題直接顯示「名稱」或「名稱(日期)」<br>✓ 全部收合/展開方便排序<br>✓ 鎖定時仍可瀏覽複製連結<br>✓ 行程區間自動產生每日頁籤<br>🍁 新增楓葉、銀杏、楓葉+銀杏 三種配色<br>版本：2026-12-31 介面優化版（兩欄版面・專案搜尋・固定工具列・密度切換・Ctrl+S/Esc）</p><p style="margin-top:14px; text-align:left; font-size:0.85rem; line-height:1.7;"><strong>優化貢獻：Album（Muse 個人助理）· 2026-12-31</strong><br>✓ 單專案儲存，不再整包覆寫全部專案<br>✓ 未儲存提示與 3 秒自動儲存<br>✓ 離線偵測與重連自動補存<br>✓ Firebase 資料格式正規化<br>✓ 主項目／子項目拖曳排序<br>✓ 複製檢視連結按鈕<br>✓ 兩欄版面與專案搜尋<br>✓ 已歸檔專案預設收合<br>✓ Google 登入安全機制，僅允許管理者 email 編輯</p><button id="closeAboutBtn">關閉</button></div>`; document.body.appendChild(m); document.getElementById('closeAboutBtn').onclick=()=>m.remove(); }
     function openViewer(code) { window.open(`view.html?projectCode=${encodeURIComponent(code)}`, '_blank'); }
     async function copyTextToClipboard(text) {
         try { await navigator.clipboard.writeText(text); return true; }
@@ -1173,8 +1235,17 @@ https://example.com
             applyDensity();
         });
         document.getElementById('aboutBtn')?.addEventListener('click', showAboutModal);
+        document.getElementById('loginBtn')?.addEventListener('click', signInWithGoogle);
+        document.getElementById('logoutBtn')?.addEventListener('click', async () => {
+            if ((hasUnsaved || isSaving) && !confirm('目前有未儲存修改，登出後未儲存修改將遺失。確定登出嗎？')) return;
+            clearEditorData();
+            try { await auth.signOut(); } catch(e) { showToast(`登出失敗：${e.message}`, true); }
+            showLoginScreen('');
+        });
         updateSaveUI();
-        await refreshAdminUI();
+        // 登入閘門：未登入或非允許帳號不載入專案；redirect 登入回來由 onAuthStateChanged 接手
+        auth.getRedirectResult().catch(e => showLoginScreen(`登入失敗：${e.message}`));
+        auth.onAuthStateChanged(user => { handleAuthUser(user); });
     };
 </script>
 </body>
