@@ -322,13 +322,35 @@
             padding: 0.75rem 1.5rem 0 1.5rem;
             position: relative;
             z-index: 2;
+            display: flex;
+            align-items: flex-start;
+            gap: 0.7rem;
             transition: background 0.3s ease, border-color 0.3s ease;
         }
         .viewer-tabs-scroll {
+            flex: 1;
+            min-width: 0;
             overflow-x: auto;
             white-space: nowrap;
             padding-bottom: 0.6rem;
             scrollbar-width: thin;
+            -webkit-overflow-scrolling: touch;
+        }
+        .viewer-actions { display: flex; gap: 0.5rem; flex-shrink: 0; padding-bottom: 0.6rem; }
+        .offline-banner {
+            display: none;
+            background: #fff6e0;
+            color: #7a4a00;
+            border-bottom: 1px solid #f5d48a;
+            padding: 8px 24px;
+            font-size: 0.85rem;
+            flex-shrink: 0;
+        }
+        .toast-msg {
+            position: fixed; bottom: 24px; right: 24px; z-index: 9999;
+            background: #1e2f3e; color: white; padding: 12px 20px;
+            border-radius: 12px; font-size: 0.85rem; max-width: min(90vw, 480px);
+            word-break: break-all; box-shadow: 0 10px 30px rgba(0,0,0,0.25);
         }
         .viewer-tabs-list {
             display: flex;
@@ -340,7 +362,7 @@
             padding: 0.2rem 0.9rem;
             font-size: 0.9rem;
             font-weight: 550;
-            border-radius: 36px;
+            border-radius: 14px;
             border: none;
             color: var(--text-tab-inactive);
             background: var(--bg-tab-inactive);
@@ -400,13 +422,17 @@
             display: flex;
             gap: 0.5rem;
             padding-bottom: 0.5rem;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            white-space: nowrap;
+            scrollbar-width: thin;
+            -webkit-overflow-scrolling: touch;
         }
         .viewer-sub-tab {
             padding: 0.15rem 0.8rem;
             font-size: 0.78rem;
             font-weight: 500;
-            border-radius: 28px;
+            border-radius: 12px;
             border: none;
             color: var(--text-sub-tab-inactive);
             background: var(--bg-sub-tab-inactive);
@@ -484,7 +510,7 @@
             background: var(--bg-header);
             color: var(--text-header);
             padding: 1rem 2rem;
-            border-radius: 60px;
+            border-radius: 16px;
             display: flex;
             gap: 1rem;
             align-items: center;
@@ -515,7 +541,7 @@
         .modal-content {
             background: var(--modal-bg);
             color: var(--text-header);
-            border-radius: 2rem;
+            border-radius: 20px;
             padding: 28px 32px;
             max-width: 420px;
             width: 90%;
@@ -539,7 +565,7 @@
             border: 1px solid var(--button-outline-border);
             color: var(--button-outline-text);
             padding: 6px 16px;
-            border-radius: 60px;
+            border-radius: 12px;
             cursor: pointer;
             transition: all 0.2s ease;
             font-weight: 500;
@@ -560,8 +586,10 @@
             .viewer-tabs-wrapper { padding: 0.5rem 0.8rem 0 0.8rem; }
             .viewer-sub-tabs-wrapper { padding: 0.3rem 0.8rem 0 0.8rem; }
             .viewer-header { padding: 10px 16px; max-height: 60px; }
-            .viewer-tab { padding: 0.15rem 0.7rem; font-size: 0.8rem; border-radius: 28px; }
-            .viewer-sub-tab { padding: 0.1rem 0.6rem; font-size: 0.7rem; border-radius: 22px; }
+            .viewer-tab { padding: 0.45rem 0.85rem; font-size: 0.85rem; border-radius: 12px; min-height: 40px; }
+            .viewer-sub-tab { padding: 0.4rem 0.8rem; font-size: 0.8rem; border-radius: 10px; min-height: 38px; }
+            .viewer-actions button { min-height: 40px; }
+            .viewer-header h1 { font-size: 1.15rem; }
         }
         .viewer-tabs-scroll::-webkit-scrollbar {
             height: 4px;
@@ -578,7 +606,7 @@
             background: var(--bg-tab-active);
             color: white;
             font-size: 0.65rem;
-            border-radius: 30px;
+            border-radius: 999px;
             padding: 2px 8px;
             margin-left: 8px;
             vertical-align: middle;
@@ -589,11 +617,15 @@
 <div class="viewer-container">
     <div class="viewer-header" id="viewerHeader">
         <h1 id="viewerTitle"><span class="loading-title">⏳ 載入中...</span></h1>
-        <button id="aboutBtn" class="outline">ℹ️ 關於</button>
     </div>
+    <div class="offline-banner" id="offlineBanner">⚠️ 目前離線，顯示的內容可能不是最新；連線恢復後請重新整理。</div>
     <div class="viewer-tabs-wrapper">
         <div class="viewer-tabs-scroll">
             <div class="viewer-tabs-list" id="mainTabs"></div>
+        </div>
+        <div class="viewer-actions">
+            <button id="copyLinkBtn" class="outline" title="複製這個專案的檢視連結">🔗 複製連結</button>
+            <button id="aboutBtn" class="outline">ℹ️ 關於</button>
         </div>
     </div>
     <div id="subTabsWrapper" class="viewer-sub-tabs-wrapper" style="display: none;">
@@ -622,6 +654,86 @@
     };
     firebase.initializeApp(firebaseConfig);
     const db = firebase.database();
+
+    // ========== 共用工具（2026-12-31 Album 優化） ==========
+    function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+    // Firebase 可能把陣列回傳成物件格式、空容器直接消失，讀取時一律正規化
+    function toArray(v) {
+        if (Array.isArray(v)) return v;
+        if (v && typeof v === 'object') {
+            return Object.keys(v).sort((a, b) => {
+                const na = Number(a), nb = Number(b);
+                return (!isNaN(na) && !isNaN(nb)) ? na - nb : String(a).localeCompare(String(b));
+            }).map(k => v[k]);
+        }
+        return [];
+    }
+    function normalizeMainItems(raw) {
+        return toArray(raw).filter(it => it && typeof it === 'object').map(item => {
+            if (item.id === undefined || item.id === null) item.id = '';
+            if (item.name === undefined || item.name === null) item.name = '未命名';
+            if (item.link === undefined || item.link === null) item.link = '';
+            if (item.isTrip === undefined) item.isTrip = false;
+            if (item.tripStartDate === undefined) item.tripStartDate = '';
+            if (item.tripEndDate === undefined) item.tripEndDate = '';
+            item.subItems = toArray(item.subItems).filter(su => su && typeof su === 'object').map(sub => {
+                if (sub.id === undefined || sub.id === null) sub.id = '';
+                if (sub.name === undefined || sub.name === null) sub.name = '未命名';
+                if (sub.link === undefined || sub.link === null) sub.link = '';
+                if (sub.date === undefined) sub.date = '';
+                if (sub.isOverview === undefined) sub.isOverview = false;
+                return sub;
+            });
+            return item;
+        });
+    }
+    function showToast(msg, isError = false) {
+        const toast = document.createElement('div');
+        toast.className = 'toast-msg';
+        if (isError) toast.style.background = '#b91c1c';
+        toast.innerText = msg;
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), isError ? 6000 : 3000);
+    }
+    function buildViewLink(code) {
+        const url = new URL(window.location.href);
+        url.search = '';
+        url.hash = '';
+        url.searchParams.set('projectCode', code);
+        return url.toString();
+    }
+    async function copyViewLink(code) {
+        if (!code) { showToast('❌ 缺少專案代碼，無法複製連結', true); return; }
+        const link = buildViewLink(code);
+        try {
+            await navigator.clipboard.writeText(link);
+            showToast('✅ 已複製檢視連結：' + link);
+        } catch (e) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = link;
+                ta.style.position = 'fixed'; ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                ta.remove();
+                if (!ok) throw new Error('copy failed');
+                showToast('✅ 已複製檢視連結：' + link);
+            } catch (e2) {
+                showToast('❌ 自動複製失敗，請手動複製：' + link, true);
+            }
+        }
+    }
+    // 連線狀態提示（只提示，不假裝載入成功）
+    try {
+        db.ref('.info/connected').on('value', snap => {
+            const banner = document.getElementById('offlineBanner');
+            if (banner) banner.style.display = snap.val() === true ? 'none' : 'block';
+        });
+    } catch (e) { /* 連線監聽失敗不影響檢視 */ }
 
     // ========== 記憶核心 ==========
     function getStorageKey(projectCode, type) {
@@ -653,6 +765,20 @@
     function hideViewerHeader() {
         viewerHeaderEl.classList.add('hidden');
     }
+    // 標題列找回：滑鼠移到視窗最上方暫時顯示，移開 3 秒後再收合（關於/複製按鈕在頁籤列，不受影響）
+    document.addEventListener('mousemove', (e) => {
+        if (!initialHeaderTimerStarted) return;
+        if (e.clientY <= 8 && viewerHeaderEl.classList.contains('hidden')) {
+            viewerHeaderEl.classList.remove('hidden');
+            clearTimeout(headerHideTimer);
+            headerHideTimer = setTimeout(hideViewerHeader, 3000);
+        }
+    });
+    viewerHeaderEl.addEventListener('mouseleave', () => {
+        if (!initialHeaderTimerStarted) return;
+        clearTimeout(headerHideTimer);
+        headerHideTimer = setTimeout(hideViewerHeader, 3000);
+    });
     // 首次載入專用：只啟動一次
     function startInitialHeaderHideTimer() {
         if (initialHeaderTimerStarted) return;
@@ -728,21 +854,11 @@
             document.getElementById('viewerTitle').innerText = projectName;
             document.title = projectName + ' | 專案檢視模式';
             
-            const mainItems = data.mainItems || [];
-            mainItems.forEach(item => {
-                if (item.isTrip === undefined) item.isTrip = false;
-                if (item.tripStartDate === undefined) item.tripStartDate = '';
-                if (item.tripEndDate === undefined) item.tripEndDate = '';
-                if (!item.subItems) item.subItems = [];
-                item.subItems.forEach(sub => {
-                    if (sub.date === undefined) sub.date = '';
-                    if (sub.isOverview === undefined) sub.isOverview = false;
-                });
-            });
+            const mainItems = normalizeMainItems(data.mainItems);
             renderTabsWithSmartRules(code, mainItems);
         } catch (err) {
             document.getElementById('viewerTitle').innerText = '⚠️ 載入失敗';
-            document.getElementById('contentIframe').srcdoc = `<html><body style="background:#f8fafc;display:flex;align-items:center;justify-content:center;font-family:sans-serif;">⚠️ ${err.message}</body></html>`;
+            document.getElementById('contentIframe').srcdoc = `<html><body style="background:#f8fafc;display:flex;align-items:center;justify-content:center;font-family:sans-serif;padding:2rem;text-align:center;">⚠️ 載入失敗：${escapeHtml(err && err.message ? err.message : '未知錯誤')}<br>請確認連結是否正確，或稍後重新整理。</body></html>`;
             // 載入失敗也讓標題列在 10 秒後自動隱藏
             startInitialHeaderHideTimer();
         }
@@ -824,7 +940,7 @@
             subItems.forEach(sub => {
                 const subBtn = document.createElement('button');
                 subBtn.className = 'viewer-sub-tab';
-                let displayName = sub.name;
+                let displayName = String(sub.name || '未命名');
                 if (mainItem.isTrip && sub.isOverview && !displayName.includes('📋')) {
                     displayName = `📋 ${displayName}`;
                 }
@@ -845,6 +961,9 @@
             });
 
             const rememberedSubId = getSubTabMemory(projectCode);
+            if (rememberedSubId && !currentSubMap.has(rememberedSubId)) {
+                // 記憶的子頁籤不存在於目前主項目：不清除（可能屬於其他主項目），改用預設子頁籤
+            }
             let targetSub = getDefaultSubItemForMain(mainItem, rememberedSubId, currentSubMap);
             
             if (!targetSub && rememberedSubId && currentSubMap.has(rememberedSubId)) {
@@ -882,7 +1001,10 @@
         const rememberedMainId = getMainTabMemory(projectCode);
         let targetMainItem = null;
         if (rememberedMainId && mainButtons.has(rememberedMainId)) {
-            targetMainItem = mainItems.find(m => m.id === rememberedMainId);
+            targetMainItem = mainItems.find(m => String(m.id) === String(rememberedMainId));
+        } else if (rememberedMainId) {
+            // 記憶的主頁籤已被刪除：清除失效記憶，退回預設（第一個）頁籤
+            try { localStorage.removeItem(getStorageKey(projectCode, 'mainTab')); } catch(e) {}
         }
         if (!targetMainItem && mainItems.length > 0) {
             targetMainItem = mainItems[0];
@@ -919,7 +1041,17 @@
                 </p>
                 <p>構想聯繫：<a href="mailto:jumper.hsu@gmail.com" style="color: var(--bg-tab-active);">jumper.hsu@gmail.com</a></p>
                 <p>設計開發：DeepSeek</p>
-                <p>版本：<strong>2026.05.15 3D立體頁籤 · 範例B</strong></p>
+                <p style="margin-top:14px; text-align:left; font-size:0.85rem; line-height:1.7;">
+                    <strong>優化貢獻：Album（Muse 個人助理）· 2026-12-31</strong><br>
+                    ✓ 錨點跳轉預留高度，段落小標籤不被導覽列遮住<br>
+                    ✓ 資料格式正規化，物件格式也能正確讀取<br>
+                    ✓ 離線與載入失敗明確提示<br>
+                    ✓ 記憶頁籤失效自動退回預設頁籤<br>
+                    ✓ 複製檢視連結按鈕<br>
+                    ✓ 圓角收斂、手機頁籤橫向捲動與觸控目標加大<br>
+                    ✓ 標題列隱藏後滑鼠移至頂部可找回，關於／複製按鈕常駐頁籤列
+                </p>
+                <p>版本：<strong>2026.05.15 3D立體頁籤 · 範例B</strong>＋2026-12-31 Album 優化</p>
                 <p style="font-size:0.75rem; margin-top:12px;">✓ 行程子頁籤只顯示名稱，不顯示日期<br>✓ 行程區間自動跳轉今日頁籤<br>✓ 3D按壓回饋 · 頁籤高度明顯縮減</p>
                 <button id="closeAboutBtn" class="outline" style="margin-top: 20px;">關閉視窗</button>
             </div>
@@ -930,6 +1062,10 @@
         modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
     }
     document.getElementById('aboutBtn').addEventListener('click', showAboutModal);
+    document.getElementById('copyLinkBtn').addEventListener('click', () => {
+        const code = new URLSearchParams(window.location.search).get('projectCode');
+        copyViewLink(code);
+    });
 
     // ========== 啟動：參數處理與載入 ==========
     const params = new URLSearchParams(window.location.search);
