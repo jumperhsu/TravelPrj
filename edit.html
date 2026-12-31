@@ -61,6 +61,11 @@
         .sub-editor-body.expanded { display: block; }
         .toast-msg { position: fixed; bottom: 24px; right: 24px; background: #1e2f3e; color: white; padding: 12px 28px; border-radius: 60px; font-size: 0.85rem; z-index: 9999; }
         .status-bar { background: #fff6e0; border-left: 5px solid #f5a623; padding: 12px 20px; margin-bottom: 20px; border-radius: 28px; display: none; }
+        .drag-handle { cursor: grab; padding: 2px 6px; color: #8aa6c2; user-select: none; font-size: 1rem; line-height: 1; }
+        .drag-handle:active { cursor: grabbing; }
+        .dragging { opacity: 0.45; }
+        .drag-over { outline: 2px dashed #2c3e66; outline-offset: -2px; }
+        #saveStatus { font-size: 0.8rem; color: #5a6b82; white-space: nowrap; }
         .archived-tag { background: #9aa9b9; color: white; font-size: 0.7rem; border-radius: 20px; padding: 2px 12px; margin-left: 10px; }
         .lock-indicator { background: #fee2e2; padding: 6px 12px; border-radius: 40px; font-size: 0.75rem; color: #b91c1c; display: inline-flex; align-items: center; gap: 6px; }
         input, select, textarea { width: 100%; padding: 10px 14px; border: 1.5px solid #e2e8f0; border-radius: 28px; font-size: 0.85rem; background: white; }
@@ -284,11 +289,12 @@
             <div class="project-selector">
                 <select id="projectSelect"><option value="">-- 選擇專案 --</option></select>
                 <button id="viewSelectedProjectBtn" class="outline small">🔍 檢視</button>
+                <button id="copyViewLinkBtn" class="outline small">🔗 複製檢視連結</button>
                 <button id="toggleArchiveBtn" class="outline small">📦 歸檔/取消</button>
                 <button id="deleteSelectedProjectBtn" class="outline small danger">🗑️ 刪除</button>
             </div>
         </div>
-        <div id="currentProjectEditor"><div class="flex-row" style="justify-content: space-between;"><h2>✏️ 編輯內容 (光箱編輯)</h2><div class="flex-row"><button id="batchImportBtn" class="outline">📥 批次匯入</button><button id="batchExportBtn" class="outline">📤 批次匯出</button><button id="saveCurrentProjectBtn" class="outline">💾 儲存專案</button></div></div><div id="editorContent"></div></div>
+        <div id="currentProjectEditor"><div class="flex-row" style="justify-content: space-between;"><h2>✏️ 編輯內容 (光箱編輯)</h2><div class="flex-row"><button id="batchImportBtn" class="outline">📥 批次匯入</button><button id="batchExportBtn" class="outline">📤 批次匯出</button><span id="saveStatus"></span><button id="saveCurrentProjectBtn" class="outline">💾 儲存專案</button></div></div><div id="editorContent"></div></div>
     </div>
 </div>
 
@@ -298,21 +304,28 @@
     firebase.initializeApp(firebaseConfig);
     const db = firebase.database();
     const projectsRef = db.ref('projects');
-    let isDBReady = true;
-    function updateStatus(connected, errorMsg = '') { const div = document.getElementById('firebaseStatus'); if (!div) return; if (connected) div.style.display = 'none'; else { div.style.display = 'block'; div.innerHTML = `⚠️ 離線模式 ${errorMsg ? `<br>${escapeHtml(errorMsg)}` : ''}`; } }
-    projectsRef.once('value').catch(err => { isDBReady = false; updateStatus(false, err.message); }).then(() => { isDBReady = true; updateStatus(true); });
+    let isDBReady = false;
+    function updateStatus(connected, errorMsg = '') { const div = document.getElementById('firebaseStatus'); if (!div) return; if (connected) div.style.display = 'none'; else { div.style.display = 'block'; div.innerHTML = `⚠️ 離線模式，未同步的修改會保留在本頁，連線後自動儲存 ${errorMsg ? `<br>${escapeHtml(errorMsg)}` : ''}`; } }
+    // 用 .info/connected 即時監聽連線狀態（舊寫法 once().catch().then() 會把失敗又改回正常）
+    db.ref('.info/connected').on('value', snap => {
+        isDBReady = snap.val() === true;
+        updateStatus(isDBReady);
+        if (isDBReady && hasUnsaved) scheduleAutoSave();
+    });
 
     let allProjects = [], currentProject = null, currentEditProjectCode = null;
     function generateGuid() { return crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36); }
     function showToast(msg, isError = false) { const toast = document.createElement('div'); toast.className = 'toast-msg'; if (isError) toast.style.background = '#b91c1c'; toast.innerText = msg; document.body.appendChild(toast); setTimeout(() => toast.remove(), 2800); }
     function sanitizeUrl(url) { if (!url) return ''; const u = url.trim(); if (u.startsWith('http://') || u.startsWith('https://')) return u; return ''; }
+    function isValidYMD(y, m, d) { y=+y; m=+m; d=+d; if (m<1||m>12||d<1||d>31) return false; const dt=new Date(Date.UTC(y,m-1,d)); return dt.getUTCFullYear()===y && dt.getUTCMonth()===m-1 && dt.getUTCDate()===d; }
     function parseDateToISO(dateStr) {
         if (!dateStr) return '';
-        let str = dateStr.trim();
-        if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-        if (/^\d{4}\/\d{2}\/\d{2}$/.test(str)) return str.replace(/\//g, '-');
-        if (/^\d{6}$/.test(str)) { const y = str.slice(0,4), m = str.slice(4,6), d = str.slice(6,8); if (y>=2000 && m>=1 && m<=12 && d>=1 && d<=31) return `${y}-${m}-${d}`; }
-        if (/^\d{4}$/.test(str)) { const m = str.slice(0,2), d = str.slice(2,4); if (m>=1 && m<=12 && d>=1 && d<=31) { const y = new Date().getFullYear(); return `${y}-${m}-${d}`; } }
+        let str = String(dateStr).trim();
+        let m;
+        if ((m = str.match(/^(\d{4})[-\/](\d{2})[-\/](\d{2})$/))) { return isValidYMD(m[1],m[2],m[3]) ? `${m[1]}-${m[2]}-${m[3]}` : ''; }
+        if ((m = str.match(/^(\d{4})(\d{2})(\d{2})$/))) { return isValidYMD(m[1],m[2],m[3]) ? `${m[1]}-${m[2]}-${m[3]}` : ''; } // YYYYMMDD
+        if ((m = str.match(/^(\d{2})(\d{2})(\d{2})$/))) { const y = 2000 + (+m[1]); return isValidYMD(y,m[2],m[3]) ? `${y}-${m[2]}-${m[3]}` : ''; } // YYMMDD
+        if ((m = str.match(/^(\d{2})(\d{2})$/))) { const y = new Date().getFullYear(); return isValidYMD(y,m[1],m[2]) ? `${y}-${m[1]}-${m[2]}` : ''; } // MMDD（今年）
         return '';
     }
     function formatDisplayDate(iso) { if (!iso) return ''; const [y,m,d] = iso.split('-'); return `${y}/${m}/${d}`; }
@@ -338,39 +351,88 @@
         return result;
     }
 
-    async function saveAllProjectsToDB() { if (!isDBReady) { showToast("離線模式未同步", true); return false; } try { const obj = {}; for (const p of allProjects) obj[p.projectCode] = { projectCode: p.projectCode, projectName: p.projectName, archived: p.archived||false, locked: p.locked||false, theme: p.theme||'default', mainItems: p.mainItems||[] }; await projectsRef.set(obj); showToast("✅ 已同步雲端"); return true; } catch(e) { showToast(`儲存失敗`, true); return false; } }
+    // ===== 未儲存狀態 + 自動儲存 =====
+    let hasUnsaved = false, isSaving = false, autoSaveTimer = null, editVersion = 0, lastSavedAt = null;
+    function updateSaveUI() {
+        const btn = document.getElementById('saveCurrentProjectBtn');
+        const st = document.getElementById('saveStatus');
+        if (btn) btn.textContent = hasUnsaved ? '● 未儲存' : '💾 儲存專案';
+        if (st) st.textContent = isSaving ? '⏳ 儲存中…' : (hasUnsaved ? '尚未儲存' : (lastSavedAt ? `✅ 已儲存 ${lastSavedAt}` : ''));
+    }
+    function markUnsaved() { hasUnsaved = true; editVersion++; updateSaveUI(); scheduleAutoSave(); }
+    function scheduleAutoSave() {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(() => { saveCurrentProject({ auto: true }); }, 3000);
+    }
+    window.addEventListener('beforeunload', (e) => {
+        if (hasUnsaved || isSaving) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    // 只更新單一專案節點（update 保留該專案其他未知欄位，不覆寫其他專案）
+    async function saveProjectToDB(project) {
+        if (!project || !project.projectCode) return false;
+        if (!isDBReady) { showToast("離線模式，尚未同步（修改保留在本頁，連線後自動儲存）", true); return false; }
+        try {
+            const payload = JSON.parse(JSON.stringify({
+                projectCode: project.projectCode,
+                projectName: project.projectName || '未命名',
+                archived: project.archived || false,
+                locked: project.locked || false,
+                theme: project.theme || 'default',
+                mainItems: project.mainItems || []
+            }));
+            await projectsRef.child(project.projectCode).update(payload);
+            return true;
+        } catch(e) { showToast(`❌ 儲存失敗：${e.message}`, true); return false; }
+    }
     
-    async function loadProjectsFromDB() { 
-        try { 
-            const snap = await projectsRef.once('value'); 
-            const data = snap.val(); 
-            if (data) { 
-                allProjects = Object.values(data); 
-                allProjects.forEach(p => { 
-                    p.archived = p.archived || false; 
-                    p.locked = p.locked || false; 
-                    p.theme = p.theme || 'default'; 
-                    if (!p.mainItems) p.mainItems = []; 
-                    p.mainItems.forEach(item => { 
-                        if (!item.subItems) item.subItems = []; 
-                        if (item.isTrip === undefined) item.isTrip = false; 
-                        if (item.tripStartDate === undefined) item.tripStartDate = ''; 
-                        if (item.tripEndDate === undefined) item.tripEndDate = ''; 
-                        item.subItems.forEach(sub => { 
-                            if (sub.date === undefined) sub.date = ''; 
-                            if (sub.isOverview === undefined) sub.isOverview = false; 
-                        }); 
-                    }); 
-                }); 
-            } else { 
-                allProjects = []; 
-            } 
-            return allProjects; 
-        } catch(e) { 
-            updateStatus(false); 
-            isDBReady = false; 
-            return allProjects; 
-        } 
+    // Firebase 可能把陣列回傳成物件格式 {0:...,1:...}，空陣列/空物件會消失，讀取時一律正規化
+    function toArray(v) {
+        if (Array.isArray(v)) return v;
+        if (v && typeof v === 'object') return Object.keys(v).sort((a,b) => (+a) - (+b)).map(k => v[k]);
+        return [];
+    }
+    function normalizeProjectData(p) {
+        if (!p || typeof p !== 'object') return p;
+        p.archived = p.archived || false;
+        p.locked = p.locked || false;
+        p.theme = p.theme || 'default';
+        p.projectName = p.projectName || '未命名';
+        p.mainItems = toArray(p.mainItems).filter(Boolean);
+        p.mainItems.forEach(item => {
+            item.name = item.name || '未命名';
+            item.link = item.link || '';
+            item.subItems = toArray(item.subItems).filter(Boolean);
+            if (item.isTrip === undefined) item.isTrip = false;
+            if (item.tripStartDate === undefined) item.tripStartDate = '';
+            if (item.tripEndDate === undefined) item.tripEndDate = '';
+            item.subItems.forEach(sub => {
+                sub.name = sub.name || '';
+                sub.link = sub.link || '';
+                if (sub.date === undefined) sub.date = '';
+                if (sub.isOverview === undefined) sub.isOverview = false;
+            });
+        });
+        return p;
+    }
+
+    async function loadProjectsFromDB() {
+        try {
+            const snap = await projectsRef.once('value');
+            const data = snap.val();
+            if (data && typeof data === 'object') {
+                allProjects = Object.entries(data).filter(([,v]) => v && typeof v === 'object').map(([code, v]) => {
+                    if (!v.projectCode) v.projectCode = code;
+                    return normalizeProjectData(v);
+                });
+            } else {
+                allProjects = [];
+            }
+            return allProjects;
+        } catch(e) {
+            updateStatus(false, e.message);
+            return allProjects;
+        }
     }
 
     async function refreshAdminUI() { 
@@ -420,14 +482,35 @@
         }
     }
     
-    function normalizeProject() { if (!currentProject) return; currentProject.mainItems.forEach(item => { if (!item.subItems) item.subItems = []; if (item.isTrip===undefined) item.isTrip=false; if (item.tripStartDate===undefined) item.tripStartDate=''; if (item.tripEndDate===undefined) item.tripEndDate=''; item.subItems.forEach(sub=>{ if(sub.date===undefined) sub.date=''; if(sub.isOverview===undefined) sub.isOverview=false; }); }); }
+    function normalizeProject() { if (!currentProject) return; normalizeProjectData(currentProject); }
     function renderProjectSelect() { const sel=document.getElementById('projectSelect'); if(!sel) return; sel.innerHTML='<option value="">-- 選擇專案 --</option>'; const unarchived=allProjects.filter(p=>!p.archived); const archived=allProjects.filter(p=>p.archived); const add=(list,label)=>{ if(!list.length) return; const g=document.createElement('optgroup'); g.label=label; list.forEach(p=>{ const opt=document.createElement('option'); opt.value=p.projectCode; opt.textContent=`${p.projectName}${p.locked?' 🔒':''}${p.archived?' (已歸檔)':''}`; g.appendChild(opt); }); sel.appendChild(g); }; add(unarchived,'📂 未歸檔'); add(archived,'📦 已歸檔'); if(currentEditProjectCode) sel.value=currentEditProjectCode; }
-    function renderUnarchivedChips() { const c=document.getElementById('unarchivedChips'); if(!c) return; const un=allProjects.filter(p=>!p.archived); if(!un.length){ c.innerHTML='<span>無未歸檔專案</span>'; return; } c.innerHTML=un.map(p=>`<span class="project-chip" data-code="${p.projectCode}">📌 ${escapeHtml(p.projectName)}${p.locked?' 🔒':''}</span>`).join(''); document.querySelectorAll('.project-chip').forEach(chip=>chip.addEventListener('click',()=>switchToProject(chip.dataset.code))); }
-    function switchToProject(code) { const target=allProjects.find(p=>p.projectCode===code); if(target){ currentEditProjectCode=code; currentProject=JSON.parse(JSON.stringify(target)); normalizeProject(); renderEditorList(); renderProjectSelect(); renderUnarchivedChips(); applyTheme(); } }
-    async function deleteCurrentProject() { if(!currentProject||currentProject.locked) return showToast("無法刪除:鎖定",true); if(confirm(`刪除「${currentProject.projectName}」？`)){ allProjects=allProjects.filter(p=>p.projectCode!==currentEditProjectCode); if(currentEditProjectCode===currentProject.projectCode) currentEditProjectCode=null,currentProject=null; renderProjectSelect(); renderUnarchivedChips(); await saveAllProjectsToDB(); refreshAdminUI(); } }
-    async function toggleArchiveCurrent() { if(!currentProject||currentProject.locked) return showToast("無法歸檔",true); currentProject.archived=!currentProject.archived; const idx=allProjects.findIndex(p=>p.projectCode===currentEditProjectCode); if(idx!==-1) allProjects[idx]=JSON.parse(JSON.stringify(currentProject)); renderProjectSelect(); renderUnarchivedChips(); await saveAllProjectsToDB(); renderEditorList(); }
-    async function toggleLock() { if(!currentProject) return; currentProject.locked=!currentProject.locked; const idx=allProjects.findIndex(p=>p.projectCode===currentEditProjectCode); if(idx!==-1) allProjects[idx]=JSON.parse(JSON.stringify(currentProject)); await saveAllProjectsToDB(); renderEditorList(); renderProjectSelect(); renderUnarchivedChips(); showToast(currentProject.locked?"🔒已鎖定":"🔓已解鎖"); }
-    async function updateProjectTheme(theme) { if(!currentProject) return; currentProject.theme=theme; const idx=allProjects.findIndex(p=>p.projectCode===currentEditProjectCode); if(idx!==-1) allProjects[idx]=JSON.parse(JSON.stringify(currentProject)); await saveAllProjectsToDB(); applyTheme(); showToast(`🎨 風格已更新為: ${getThemeName(theme)}`); }
+    function renderUnarchivedChips() { const c=document.getElementById('unarchivedChips'); if(!c) return; const un=allProjects.filter(p=>!p.archived); if(!un.length){ c.innerHTML='<span>無未歸檔專案</span>'; return; } c.innerHTML=un.map(p=>`<span class="project-chip" data-code="${escapeHtml(p.projectCode)}">📌 ${escapeHtml(p.projectName)}${p.locked?' 🔒':''}</span>`).join(''); document.querySelectorAll('.project-chip').forEach(chip=>chip.addEventListener('click',()=>switchToProject(chip.dataset.code))); }
+    function switchToProject(code) {
+        if (code === currentEditProjectCode) return;
+        if (hasUnsaved && !confirm('目前專案有未儲存修改，切換後未儲存修改將遺失。確定切換嗎？')) {
+            const sel = document.getElementById('projectSelect'); if (sel) sel.value = currentEditProjectCode || '';
+            return;
+        }
+        clearTimeout(autoSaveTimer); hasUnsaved = false; updateSaveUI();
+        const target=allProjects.find(p=>p.projectCode===code);
+        if(target){ currentEditProjectCode=code; currentProject=JSON.parse(JSON.stringify(target)); normalizeProject(); renderEditorList(); renderProjectSelect(); renderUnarchivedChips(); applyTheme(); }
+    }
+    async function deleteCurrentProject() {
+        if(!currentProject||currentProject.locked) return showToast("無法刪除:鎖定",true);
+        if(!confirm(`刪除「${currentProject.projectName}」？`)) return;
+        if(!isDBReady) return showToast("離線模式，無法刪除（尚未同步）", true);
+        const code = currentEditProjectCode;
+        try { await projectsRef.child(code).remove(); }
+        catch(e) { return showToast(`❌ 刪除失敗：${e.message}`, true); }
+        clearTimeout(autoSaveTimer); hasUnsaved = false; updateSaveUI();
+        allProjects = allProjects.filter(p=>p.projectCode!==code);
+        currentEditProjectCode = null; currentProject = null;
+        showToast("🗑️ 專案已刪除");
+        refreshAdminUI();
+    }
+    async function toggleArchiveCurrent() { if(!currentProject||currentProject.locked) return showToast("無法歸檔",true); currentProject.archived=!currentProject.archived; markUnsaved(); renderProjectSelect(); renderUnarchivedChips(); renderEditorList(); await saveCurrentProject({ auto: true }); }
+    async function toggleLock() { if(!currentProject) return; currentProject.locked=!currentProject.locked; markUnsaved(); const ok = await saveCurrentProject({ auto: true }); renderEditorList(); renderProjectSelect(); renderUnarchivedChips(); if (ok) showToast(currentProject.locked?"🔒已鎖定":"🔓已解鎖"); }
+    async function updateProjectTheme(theme) { if(!currentProject) return; currentProject.theme=theme; markUnsaved(); applyTheme(); const ok = await saveCurrentProject({ auto: true }); if (ok) showToast(`🎨 風格已更新為: ${getThemeName(theme)}`); }
     
     // ===== 取得主題名稱 =====
     function getThemeName(theme) {
@@ -468,6 +551,7 @@
                     <div class="sub-editor-card" data-sub-idx="${idx}" data-sub-id="${sub.id}">
                         <div class="sub-editor-header" onclick="this.nextElementSibling.classList.toggle('expanded'); this.querySelector('.expand-icon').innerText = this.nextElementSibling.classList.contains('expanded') ? '▼' : '▶';">
                             <div class="flex-row">
+                                <span class="drag-handle sub-drag-handle" draggable="true" data-idx="${idx}" title="拖曳排序">⠿</span>
                                 <strong>${escapeHtml(displayTitle)}</strong>
                                 <span class="expand-icon" style="font-size:0.7rem;">▶</span>
                             </div>
@@ -554,9 +638,38 @@
                     });
                 });
             }
+            const syncModalInputs = () => {
+                // 重新渲染前先把已輸入的名稱/連結寫回 working，避免拖曳或上下移動遺失輸入
+                document.querySelectorAll('.sub-editor-card').forEach((div, idx) => {
+                    if (working.subItems[idx]) {
+                        working.subItems[idx].name = div.querySelector('.sub-name')?.value ?? working.subItems[idx].name;
+                        working.subItems[idx].link = div.querySelector('.sub-link')?.value ?? working.subItems[idx].link;
+                    }
+                });
+            };
             const bindSubEvents = () => {
-                document.querySelectorAll('.move-up-sub').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if (idx > 0) { [working.subItems[idx-1], working.subItems[idx]] = [working.subItems[idx], working.subItems[idx-1]]; renderModalContent(); } }));
-                document.querySelectorAll('.move-down-sub').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if (idx < working.subItems.length-1) { [working.subItems[idx+1], working.subItems[idx]] = [working.subItems[idx], working.subItems[idx+1]]; renderModalContent(); } }));
+                let dragSubIdx = null;
+                document.querySelectorAll('.sub-drag-handle').forEach(h => {
+                    h.addEventListener('click', e => e.stopPropagation());
+                    h.addEventListener('dragstart', e => { dragSubIdx = parseInt(h.dataset.idx); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(dragSubIdx)); } catch(_){} h.closest('.sub-editor-card')?.classList.add('dragging'); });
+                    h.addEventListener('dragend', () => document.querySelectorAll('.sub-editor-card').forEach(c => c.classList.remove('dragging','drag-over')));
+                });
+                document.querySelectorAll('.sub-editor-card').forEach(card => {
+                    card.addEventListener('dragover', e => { if (dragSubIdx === null) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; card.classList.add('drag-over'); });
+                    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+                    card.addEventListener('drop', e => {
+                        e.preventDefault(); card.classList.remove('drag-over');
+                        const targetIdx = parseInt(card.dataset.subIdx);
+                        if (dragSubIdx === null || isNaN(targetIdx) || dragSubIdx === targetIdx) { dragSubIdx = null; return; }
+                        syncModalInputs();
+                        const [moved] = working.subItems.splice(dragSubIdx, 1);
+                        working.subItems.splice(targetIdx, 0, moved);
+                        dragSubIdx = null;
+                        renderModalContent();
+                    });
+                });
+                document.querySelectorAll('.move-up-sub').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if (idx > 0) { syncModalInputs(); [working.subItems[idx-1], working.subItems[idx]] = [working.subItems[idx], working.subItems[idx-1]]; renderModalContent(); } }));
+                document.querySelectorAll('.move-down-sub').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if (idx < working.subItems.length-1) { syncModalInputs(); [working.subItems[idx+1], working.subItems[idx]] = [working.subItems[idx], working.subItems[idx+1]]; renderModalContent(); } }));
                 document.querySelectorAll('.delete-sub-btn').forEach(btn => btn.addEventListener('click', (e) => { const idx = parseInt(btn.dataset.idx); if (working.subItems[idx]?.isOverview) { showToast("總覽頁籤不可刪除", true); return; } working.subItems.splice(idx,1); renderModalContent(); }));
             };
             setTimeout(bindSubEvents, 20);
@@ -591,7 +704,8 @@
                 currentProject.mainItems[mainIndex] = working;
                 renderEditorList();
                 closeModal();
-                showToast(`主項目已更新`);
+                markUnsaved();
+                showToast(`主項目已更新（將自動儲存）`);
             });
         };
         renderModalContent();
@@ -633,22 +747,22 @@
                         tabsHtml = `<div class="sub-tabs">${subs.map((sub, ti) => `<button class="sub-tab" data-tab="${ti}">${escapeHtml(sub.name)}</button>`).join('')}</div>`;
                         panelsHtml = `<div class="sub-panels">${subs.map((sub, ti) => `
                             <div class="sub-panel" data-panel="${ti}">
-                                ${sub.link ? `<div style="margin-bottom:10px;"><strong>🔗 連結:</strong> <a href="${escapeHtml(sub.link)}" target="_blank" style="color:#2c3e66;">${escapeHtml(sub.link)}</a> <span style="cursor:pointer; margin-left:8px;" onclick="navigator.clipboard.writeText('${escapeHtml(sub.link)}')">📋複製</span></div>` : ''}
+                                ${sub.link ? `<div style="margin-bottom:10px;"><strong>🔗 連結:</strong> <a href="${escapeHtml(sub.link)}" target="_blank" style="color:#2c3e66;">${escapeHtml(sub.link)}</a> <span style="cursor:pointer; margin-left:8px;" data-copy-link="${escapeHtml(sub.link)}">📋複製</span></div>` : ''}
                                 <div><strong>📝 內容:</strong> ${escapeHtml(sub.name)}</div>
                                 ${!locked ? `<button class="small outline edit-sub-inline" data-main-idx="${idx}" data-sub-idx="${ti}" style="margin-top:8px;">✏️ 編輯此項</button>` : ''}
                             </div>
                         `).join('')}</div>`;
                     } else {
-                        panelsHtml = `<div class="sub-item-list">${subs.map(sub => `<div class="sub-item-card"><div class="sub-item-header" onclick="this.nextElementSibling.classList.toggle('expanded')"><div class="flex-row"><span>📎 ${escapeHtml(sub.name)}</span>${sub.link?'<span class="badge">🔗</span>':''}${sub.date?`<span class="badge">📅 ${formatDisplayDate(sub.date)}</span>`:''}</div><span>▼</span></div><div class="sub-item-detail">${sub.link?`<div><strong>連結:</strong> <a href="${escapeHtml(sub.link)}" target="_blank">${escapeHtml(sub.link)}</a> <span style="cursor:pointer;" onclick="navigator.clipboard.writeText('${escapeHtml(sub.link)}')">📋複製</span></div>`:'<div>無連結</div>'}</div></div>`).join('') || '<div>無子項目</div>'}</div>`;
+                        panelsHtml = `<div class="sub-item-list">${subs.map(sub => `<div class="sub-item-card"><div class="sub-item-header" onclick="this.nextElementSibling.classList.toggle('expanded')"><div class="flex-row"><span>📎 ${escapeHtml(sub.name)}</span>${sub.link?'<span class="badge">🔗</span>':''}${sub.date?`<span class="badge">📅 ${formatDisplayDate(sub.date)}</span>`:''}</div><span>▼</span></div><div class="sub-item-detail">${sub.link?`<div><strong>連結:</strong> <a href="${escapeHtml(sub.link)}" target="_blank">${escapeHtml(sub.link)}</a> <span style="cursor:pointer;" data-copy-link="${escapeHtml(sub.link)}">📋複製</span></div>`:'<div>無連結</div>'}</div></div>`).join('') || '<div>無子項目</div>'}</div>`;
                     }
                     return `
-                        <div class="main-item-card">
+                        <div class="main-item-card" data-main-idx="${idx}">
                             <div class="main-item-header" onclick="document.getElementById('main-detail-${idx}').classList.toggle('expanded')">
-                                <div class="flex-row"><span class="title">📌 ${escapeHtml(item.name)}</span>${item.isTrip?'<span class="badge trip-range-badge">✈️ 行程'+(tripRange?` ${tripRange}`:'')+'</span>':(item.link?'<span class="badge">🔗 連結</span>':'<span class="badge">📎 子項目</span>')}</div>
+                                <div class="flex-row">${!locked?`<span class="drag-handle main-drag-handle" draggable="true" data-idx="${idx}" title="拖曳排序">⠿</span>`:''}<span class="title">📌 ${escapeHtml(item.name)}</span>${item.isTrip?'<span class="badge trip-range-badge">✈️ 行程'+(tripRange?` ${tripRange}`:'')+'</span>':(item.link?'<span class="badge">🔗 連結</span>':'<span class="badge">📎 子項目</span>')}</div>
                                 <div class="action-buttons">${!locked?`<div class="sort-buttons"><button class="small move-up" data-idx="${idx}" ${idx===0?'disabled':''}>▲</button><button class="small move-down" data-idx="${idx}" ${idx===items.length-1?'disabled':''}>▼</button></div><button class="small outline edit-main-btn" data-idx="${idx}">✏️ 光箱編輯</button><button class="small danger delete-main-btn" data-idx="${idx}">🗑️</button>`:`<div class="sort-buttons"><button class="small" disabled>🔒 鎖定</button></div>`}</div>
                             </div>
                             <div id="main-detail-${idx}" class="main-item-detail">
-                                ${item.link && !item.isTrip ? `<div><strong>🔗 主連結:</strong> <a href="${escapeHtml(item.link)}" target="_blank">${escapeHtml(item.link)}</a> <span style="cursor:pointer; margin-left:8px;" onclick="navigator.clipboard.writeText('${escapeHtml(item.link)}')">📋複製</span></div><br>` : ''}
+                                ${item.link && !item.isTrip ? `<div><strong>🔗 主連結:</strong> <a href="${escapeHtml(item.link)}" target="_blank">${escapeHtml(item.link)}</a> <span style="cursor:pointer; margin-left:8px;" data-copy-link="${escapeHtml(item.link)}">📋複製</span></div><br>` : ''}
                                 ${isTrip ? tabsHtml : ''}
                                 ${panelsHtml}
                             </div>
@@ -670,16 +784,45 @@
                 currentProject.projectName = this.value.trim() || '未命名';
                 renderProjectSelect();
                 renderUnarchivedChips();
+                markUnsaved();
             }
         }
         
-        if (!locked) document.getElementById('addMainItemBtn')?.addEventListener('click', () => { currentProject.mainItems.push({ id: generateGuid(), name: "新主項目", link: "", isTrip: false, tripStartDate: "", tripEndDate: "", subItems: [] }); renderEditorList(); });
-        document.querySelectorAll('.edit-main-btn').forEach(btn => btn.addEventListener('click', (e) => { const idx = parseInt(btn.dataset.idx); openMainItemModal(idx); }));
-        document.querySelectorAll('.delete-main-btn').forEach(btn => btn.addEventListener('click', (e) => { const idx = parseInt(btn.dataset.idx); if(!locked) currentProject.mainItems.splice(idx,1); renderEditorList(); }));
-        document.querySelectorAll('.move-up').forEach(btn => btn.addEventListener('click', (e) => { const idx = parseInt(btn.dataset.idx); if(idx>0 && !locked) { [currentProject.mainItems[idx-1], currentProject.mainItems[idx]] = [currentProject.mainItems[idx], currentProject.mainItems[idx-1]]; renderEditorList(); } }));
-        document.querySelectorAll('.move-down').forEach(btn => btn.addEventListener('click', (e) => { const idx = parseInt(btn.dataset.idx); if(idx<items.length-1 && !locked) { [currentProject.mainItems[idx+1], currentProject.mainItems[idx]] = [currentProject.mainItems[idx], currentProject.mainItems[idx+1]]; renderEditorList(); } }));
+        if (!locked) document.getElementById('addMainItemBtn')?.addEventListener('click', () => { currentProject.mainItems.push({ id: generateGuid(), name: "新主項目", link: "", isTrip: false, tripStartDate: "", tripEndDate: "", subItems: [] }); renderEditorList(); markUnsaved(); });
+        document.querySelectorAll('.edit-main-btn').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); openMainItemModal(idx); }));
+        document.querySelectorAll('.delete-main-btn').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if(!locked) { currentProject.mainItems.splice(idx,1); renderEditorList(); markUnsaved(); } }));
+        document.querySelectorAll('.move-up').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if(idx>0 && !locked) { [currentProject.mainItems[idx-1], currentProject.mainItems[idx]] = [currentProject.mainItems[idx], currentProject.mainItems[idx-1]]; renderEditorList(); markUnsaved(); } }));
+        document.querySelectorAll('.move-down').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const idx = parseInt(btn.dataset.idx); if(idx<items.length-1 && !locked) { [currentProject.mainItems[idx+1], currentProject.mainItems[idx]] = [currentProject.mainItems[idx], currentProject.mainItems[idx+1]]; renderEditorList(); markUnsaved(); } }));
         document.getElementById('lockToggleBtn')?.addEventListener('click', toggleLock);
         document.getElementById('themeSelect')?.addEventListener('change', (e) => updateProjectTheme(e.target.value));
+        // 主項目拖曳排序（上下箭頭保留）
+        if (!locked) {
+            let dragMainIdx = null;
+            document.querySelectorAll('.main-drag-handle').forEach(h => {
+                h.addEventListener('click', e => e.stopPropagation());
+                h.addEventListener('dragstart', e => { dragMainIdx = parseInt(h.dataset.idx); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(dragMainIdx)); } catch(_){} h.closest('.main-item-card')?.classList.add('dragging'); });
+                h.addEventListener('dragend', () => document.querySelectorAll('.main-item-card').forEach(c => c.classList.remove('dragging','drag-over')));
+            });
+            document.querySelectorAll('.main-item-card').forEach(card => {
+                card.addEventListener('dragover', e => { if (dragMainIdx === null) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; card.classList.add('drag-over'); });
+                card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+                card.addEventListener('drop', e => {
+                    e.preventDefault(); card.classList.remove('drag-over');
+                    const targetIdx = parseInt(card.dataset.mainIdx);
+                    if (dragMainIdx === null || isNaN(targetIdx) || dragMainIdx === targetIdx) { dragMainIdx = null; return; }
+                    const [moved] = currentProject.mainItems.splice(dragMainIdx, 1);
+                    currentProject.mainItems.splice(targetIdx, 0, moved);
+                    dragMainIdx = null;
+                    renderEditorList();
+                    markUnsaved();
+                });
+            });
+        }
+        document.querySelectorAll('[data-copy-link]').forEach(el => el.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const ok = await copyTextToClipboard(el.dataset.copyLink);
+            showToast(ok ? '✅ 連結已複製' : '❌ 複製失敗，請手動複製連結', !ok);
+        }));
         setTimeout(() => {
             document.querySelectorAll('.sub-tab').forEach(tab => tab.addEventListener('click', (e) => { const idx = tab.dataset.tab; const parent = tab.closest('.main-item-detail'); parent.querySelectorAll('.sub-tab').forEach(t=>t.classList.remove('active')); tab.classList.add('active'); parent.querySelectorAll('.sub-panel').forEach((p,pi)=> p.classList.toggle('active', pi == idx)); }));
             document.querySelectorAll('.sub-tab').forEach(tab => { if (tab.closest('.main-item-detail')?.querySelector('.sub-tab')) tab.classList.add('active'); tab.closest('.main-item-detail')?.querySelector('.sub-panel')?.classList.add('active'); });
@@ -774,42 +917,91 @@
             }
             
             renderEditorList();
-            showToast(`✅ 匯入完成，共 ${currentProject.mainItems.length} 個主項目`);
+            markUnsaved();
+            showToast(`✅ 匯入完成，共 ${currentProject.mainItems.length} 個主項目（將自動儲存）`);
         } catch(e) {
             showToast('匯入失敗: ' + e.message, true);
         }
     }
     
     function exportBatchData() { if(!currentProject) return; let out=''; for(const main of currentProject.mainItems){ out+= (main.isTrip?'# [行程] ':'# ')+main.name+'\n'; if(main.isTrip && main.tripStartDate && main.tripEndDate) out+=`[行程區間] ${main.tripStartDate}~${main.tripEndDate}\n`; else if(main.link && !main.isTrip) out+=main.link+'\n'; for(const sub of (main.subItems||[])) out+=sub.name+'\n'+(sub.link?sub.link+'\n':''); } const blob=new Blob([out],{type:'text/plain'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`${currentProject.projectName}_行程匯出.txt`; a.click(); showToast("匯出完成"); }
-    async function saveCurrentProject() { 
-        if(!currentProject) return;
+    async function saveCurrentProject(opts = {}) {
+        if (!currentProject) return false;
+        if (isSaving) { scheduleAutoSave(); return false; }
         const nameInput = document.getElementById('editProjectName');
         if (nameInput && !nameInput.disabled) {
             currentProject.projectName = nameInput.value.trim() || '未命名';
         }
-        const idx=allProjects.findIndex(p=>p.projectCode===currentEditProjectCode); 
-        if(idx!==-1) allProjects[idx]=JSON.parse(JSON.stringify(currentProject)); 
-        renderProjectSelect(); 
-        await saveAllProjectsToDB(); 
-        showToast("已儲存雲端"); 
+        clearTimeout(autoSaveTimer);
+        const versionAtSave = editVersion;
+        isSaving = true; updateSaveUI();
+        const ok = await saveProjectToDB(currentProject);
+        isSaving = false;
+        if (ok) {
+            const idx = allProjects.findIndex(p=>p.projectCode===currentEditProjectCode);
+            if (idx !== -1) allProjects[idx] = JSON.parse(JSON.stringify(currentProject));
+            else allProjects.push(JSON.parse(JSON.stringify(currentProject)));
+            lastSavedAt = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+            if (editVersion === versionAtSave) {
+                hasUnsaved = false;
+            } else {
+                // 儲存期間又有新修改，保留未儲存狀態並再排一次自動儲存
+                hasUnsaved = true;
+                scheduleAutoSave();
+            }
+            renderProjectSelect();
+            renderUnarchivedChips();
+            if (!opts.auto) showToast("✅ 已儲存雲端");
+        } else {
+            hasUnsaved = true; // 失敗保留未儲存，不假裝成功
+        }
+        updateSaveUI();
+        return ok;
     }
-    async function createNewProject() { 
-        const newCode=generateGuid(); 
-        const newProj={ projectCode:newCode, projectName:"新專案", archived:false, locked:false, theme:'default', mainItems:[] }; 
-        allProjects.push(newProj); 
-        currentEditProjectCode=newCode; 
-        currentProject=JSON.parse(JSON.stringify(newProj)); 
-        normalizeProject(); 
-        renderEditorList(); 
-        renderProjectSelect(); 
-        renderUnarchivedChips(); 
-        await saveAllProjectsToDB(); 
+    async function createNewProject() {
+        if (hasUnsaved && !confirm('目前專案有未儲存修改，建立新專案後未儲存修改將遺失。確定嗎？')) return;
+        const newCode=generateGuid();
+        const newProj={ projectCode:newCode, projectName:"新專案", archived:false, locked:false, theme:'default', mainItems:[] };
+        allProjects.push(newProj);
+        currentEditProjectCode=newCode;
+        currentProject=JSON.parse(JSON.stringify(newProj));
+        normalizeProject();
+        renderEditorList();
+        renderProjectSelect();
+        renderUnarchivedChips();
         applyTheme();
-        showToast("新專案建立 - 請在名稱欄位輸入新名稱"); 
+        markUnsaved();
+        const ok = await saveCurrentProject({ auto: true });
+        if (ok) showToast("新專案建立 - 請在名稱欄位輸入新名稱");
     }
-    function showAboutModal() { const m=document.createElement('div'); m.className='modal'; m.innerHTML=`<div class="modal-content"><h3>✨ 光箱子項目清晰顯示</h3><p>✓ 子項目標題直接顯示「名稱」或「名稱(日期)」<br>✓ 全部收合/展開方便排序<br>✓ 鎖定時仍可瀏覽複製連結<br>✓ 行程區間自動產生每日頁籤<br>🍁 新增楓葉、銀杏、楓葉+銀杏 三種配色</p><button id="closeAboutBtn">關閉</button></div>`; document.body.appendChild(m); document.getElementById('closeAboutBtn').onclick=()=>m.remove(); }
+    function showAboutModal() { const m=document.createElement('div'); m.className='modal'; m.innerHTML=`<div class="modal-content"><h3>✨ 光箱子項目清晰顯示</h3><p>✓ 子項目標題直接顯示「名稱」或「名稱(日期)」<br>✓ 全部收合/展開方便排序<br>✓ 鎖定時仍可瀏覽複製連結<br>✓ 行程區間自動產生每日頁籤<br>🍁 新增楓葉、銀杏、楓葉+銀杏 三種配色<br>版本：2026-12-31 優化版（單專案儲存・自動儲存・拖曳排序・複製檢視連結）</p><button id="closeAboutBtn">關閉</button></div>`; document.body.appendChild(m); document.getElementById('closeAboutBtn').onclick=()=>m.remove(); }
     function openViewer(code) { window.open(`view.html?projectCode=${encodeURIComponent(code)}`, '_blank'); }
-    function escapeHtml(str) { if(!str) return ''; return str.replace(/[&<>]/g, m=> ({'&':'&amp;','<':'&lt;','>':'&gt;'})[m]); }
+    async function copyTextToClipboard(text) {
+        try { await navigator.clipboard.writeText(text); return true; }
+        catch(e) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                document.body.appendChild(ta); ta.select();
+                const ok = document.execCommand('copy');
+                ta.remove();
+                return ok;
+            } catch(_) { return false; }
+        }
+    }
+    async function copyViewLink() {
+        const code = document.getElementById('projectSelect')?.value || currentEditProjectCode;
+        if (!code) return showToast("請先選擇專案", true);
+        let url;
+        try {
+            const u = new URL('view.html', window.location.href);
+            u.searchParams.set('projectCode', code);
+            url = u.toString();
+        } catch(e) { return showToast(`❌ 無法組成檢視連結：${e.message}`, true); }
+        const ok = await copyTextToClipboard(url);
+        showToast(ok ? `✅ 已複製檢視連結：${url}` : `❌ 複製失敗，請手動複製：${url}`, !ok);
+    }
+    function escapeHtml(str) { if(str===null||str===undefined) return ''; return String(str).replace(/[&<>"']/g, m=> ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m]); }
 
     window.onload = async () => {
         document.getElementById('addNewProjectBtn')?.addEventListener('click', createNewProject);
@@ -853,12 +1045,19 @@ https://example.com
         document.getElementById('batchExportBtn')?.addEventListener('click', exportBatchData);
         document.getElementById('toggleArchiveBtn')?.addEventListener('click', toggleArchiveCurrent);
         document.getElementById('viewSelectedProjectBtn')?.addEventListener('click', () => { const code=document.getElementById('projectSelect').value; if(code) openViewer(code); else showToast("請選擇專案",true); });
+        document.getElementById('copyViewLinkBtn')?.addEventListener('click', copyViewLink);
         document.getElementById('deleteSelectedProjectBtn')?.addEventListener('click', deleteCurrentProject);
-        document.getElementById('projectSelect')?.addEventListener('change', (e) => { if(e.target.value) switchToProject(e.target.value); else { currentEditProjectCode=null; currentProject=null; document.getElementById('editorContent').innerHTML='<div>請選擇專案</div>'; } });
+        document.getElementById('projectSelect')?.addEventListener('change', (e) => {
+            if (e.target.value) { switchToProject(e.target.value); return; }
+            if (hasUnsaved && !confirm('目前專案有未儲存修改，離開後未儲存修改將遺失。確定嗎？')) { e.target.value = currentEditProjectCode || ''; return; }
+            clearTimeout(autoSaveTimer); hasUnsaved = false; updateSaveUI();
+            currentEditProjectCode=null; currentProject=null;
+            document.getElementById('editorContent').innerHTML='<div>請選擇專案</div>';
+        });
         document.getElementById('refreshQuickPanelBtn')?.addEventListener('click', ()=> renderUnarchivedChips());
         document.getElementById('aboutBtn')?.addEventListener('click', showAboutModal);
-        await loadProjectsFromDB();
-        refreshAdminUI();
+        updateSaveUI();
+        await refreshAdminUI();
     };
 </script>
 </body>

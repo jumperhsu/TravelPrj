@@ -764,7 +764,19 @@
                 return;
             }
             showLoading();
-            iframe.onload = () => { hideLoading(); };
+            iframe.onload = () => {
+                hideLoading();
+                // 錨點跳轉預留固定導覽列高度，避免段落小標籤被遮住（同源內容才可注入，跨源自動略過）
+                try {
+                    const doc = iframe.contentDocument;
+                    if (doc && doc.head && !doc.getElementById('anchor-offset-fix')) {
+                        const style = doc.createElement('style');
+                        style.id = 'anchor-offset-fix';
+                        style.textContent = 'html{scroll-padding-top:72px} [id]{scroll-margin-top:72px}';
+                        doc.head.appendChild(style);
+                    }
+                } catch (e) { /* 跨源內容無法注入，維持原樣 */ }
+            };
             iframe.onerror = () => {
                 iframe.srcdoc = `<html><body style="background:var(--bg-body);color:var(--text-header);display:flex;align-items:center;justify-content:center;font-family:sans-serif;">⚠️ 無法載入該網址</body></html>`;
                 hideLoading();
