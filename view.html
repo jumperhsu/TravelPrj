@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>專案檢視模式 | 智慧記憶 + 行程日期對應</title>
+    <title>專案檢視模式</title>
     <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
     <style>
@@ -583,13 +583,36 @@
             50% { opacity: 1; }
         }
         @media (max-width: 640px) {
-            .viewer-tabs-wrapper { padding: 0.5rem 0.8rem 0 0.8rem; }
-            .viewer-sub-tabs-wrapper { padding: 0.3rem 0.8rem 0 0.8rem; }
+            .viewer-tabs-wrapper { padding: 0.35rem 0.6rem 0 0.6rem; }
+            .viewer-tabs-scroll { padding-bottom: 0.35rem; }
+            .viewer-tabs-list { gap: 0.45rem; }
+            .viewer-sub-tabs-wrapper { padding: 0.2rem 0.6rem 0 0.6rem; }
+            .viewer-sub-tabs-list { gap: 0.4rem; padding-bottom: 0.35rem; }
             .viewer-header { padding: 10px 16px; max-height: 60px; }
-            .viewer-tab { padding: 0.45rem 0.85rem; font-size: 0.85rem; border-radius: 12px; min-height: 40px; }
-            .viewer-sub-tab { padding: 0.4rem 0.8rem; font-size: 0.8rem; border-radius: 10px; min-height: 38px; }
-            .viewer-actions button { min-height: 40px; }
+            .viewer-tab { padding: 0.25rem 0.7rem; font-size: 0.82rem; border-radius: 10px; min-height: 32px; }
+            .viewer-sub-tab { padding: 0.2rem 0.65rem; font-size: 0.76rem; border-radius: 9px; min-height: 30px; }
             .viewer-header h1 { font-size: 1.15rem; }
+            /* 複製連結/關於：手機版改右側懸浮圖示圓鈕，不擋頁籤 */
+            .viewer-actions {
+                position: fixed;
+                right: 10px;
+                bottom: calc(14px + env(safe-area-inset-bottom));
+                flex-direction: column;
+                gap: 0.5rem;
+                padding-bottom: 0;
+                z-index: 900;
+            }
+            .viewer-actions button {
+                width: 44px; height: 44px; min-height: 44px;
+                padding: 0;
+                border-radius: 50%;
+                background: rgba(255,255,255,0.88);
+                backdrop-filter: blur(6px);
+                box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+                display: flex; align-items: center; justify-content: center;
+            }
+            .viewer-actions .btn-label { display: none; }
+            .viewer-actions .btn-icon { font-size: 1.05rem; line-height: 1; }
         }
         .viewer-tabs-scroll::-webkit-scrollbar {
             height: 4px;
@@ -624,8 +647,8 @@
             <div class="viewer-tabs-list" id="mainTabs"></div>
         </div>
         <div class="viewer-actions">
-            <button id="copyLinkBtn" class="outline" title="複製這個專案的檢視連結">🔗 複製連結</button>
-            <button id="aboutBtn" class="outline">ℹ️ 關於</button>
+            <button id="copyLinkBtn" class="outline" title="複製這個專案的檢視連結" aria-label="複製連結"><span class="btn-icon">🔗</span><span class="btn-label"> 複製連結</span></button>
+            <button id="aboutBtn" class="outline" title="關於" aria-label="關於"><span class="btn-icon">ℹ️</span><span class="btn-label"> 關於</span></button>
         </div>
     </div>
     <div id="subTabsWrapper" class="viewer-sub-tabs-wrapper" style="display: none;">
@@ -852,7 +875,7 @@
             // 顯示專案名稱
             const projectName = data.projectName || '未命名專案';
             document.getElementById('viewerTitle').innerText = projectName;
-            document.title = projectName + ' | 專案檢視模式';
+            document.title = projectName || '專案檢視模式';
             
             const mainItems = normalizeMainItems(data.mainItems);
             renderTabsWithSmartRules(code, mainItems);
